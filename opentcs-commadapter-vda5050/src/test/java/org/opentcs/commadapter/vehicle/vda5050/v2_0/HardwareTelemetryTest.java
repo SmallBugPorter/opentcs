@@ -117,6 +117,24 @@ class HardwareTelemetryTest {
   }
 
   @Test
+  void reportsControllerReleaseIndependentlyOfIoAndInvalidatesOnLegacyState() {
+    String version = "v" + "1".repeat(63);
+    Map<String, String> refs = new HashMap<>(Map.of(
+        "schemaVersion", "1", "valid", "true", "sampleAgeMs", "0", "softwareVersion", version
+    ));
+    Map<String, String> properties = new HashMap<>();
+    HardwareTelemetry telemetry = new HardwareTelemetry(mock(), properties::put);
+    telemetry.update(state("controller", refs));
+    assertThat(properties).containsEntry("controller:softwareVersion", version)
+        .containsEntry("controller:valid", "true").containsEntry("device:valid", "false");
+    telemetry.update(state("device", refs("device")));
+    assertThat(properties).containsEntry("controller:valid", "false")
+        .containsEntry("device:io.softwareVersion", "1.2.3");
+    refs.put("softwareVersion", version + "2");
+    assertThat(HardwareTelemetry.values("controller", state("controller", refs))).isNull();
+  }
+
+  @Test
   void clearsMissingVersionsAndInvalidatesOnExpiryAndDisconnect() {
     ScheduledExecutorService executor = mock();
     List<Runnable> timers = new ArrayList<>();

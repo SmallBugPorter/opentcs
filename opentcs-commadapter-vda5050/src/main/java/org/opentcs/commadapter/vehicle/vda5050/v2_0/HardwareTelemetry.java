@@ -25,7 +25,7 @@ final class HardwareTelemetry {
     channels = List.of(
         new Channel("motor", executor, properties),
         new Channel("magnetic", executor, properties), new Channel("device", executor, properties),
-        new Channel("speedLimit", executor, properties)
+        new Channel("speedLimit", executor, properties), new Channel("controller", executor, properties)
     );
   }
 
@@ -47,6 +47,9 @@ final class HardwareTelemetry {
       result.put("requestId", value -> value.matches("[A-Za-z0-9_-]{0,128}"));
       result.put("status", value -> List.of("applied", "pending", "saving", "failed").contains(value));
       result.put("error", value -> value.length() <= 240);
+    }
+    else if (group.equals("controller")) {
+      result.put("softwareVersion", value -> value.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
     }
     else if (group.equals("motor")) {
       for (String side : List.of("left", "right")) {
@@ -115,12 +118,17 @@ final class HardwareTelemetry {
         return null;
       }
       Map<String, String> result = new LinkedHashMap<>();
+      int maxLength = switch (group) {
+        case "speedLimit" -> 240;
+        case "controller" -> 64;
+        default -> 32;
+      };
       for (Map.Entry<String, Predicate<String>> field : fields(group).entrySet()) {
         String value = refs.get(field.getKey());
         if (value == null && group.equals("device")) {
           result.put(group + ":" + field.getKey(), null);
         }
-        else if (value == null || value.length() > (group.equals("speedLimit") ? 240 : 32)
+        else if (value == null || value.length() > maxLength
             || !field.getValue().test(value)) {
           return null;
         }
