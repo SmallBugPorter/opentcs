@@ -24,6 +24,7 @@ final class HardwareTelemetry {
   HardwareTelemetry(ScheduledExecutorService executor, BiConsumer<String, String> properties) {
     channels = List.of(
         new Channel("motor", executor, properties),
+        new Channel("canQuality", executor, properties),
         new Channel("magnetic", executor, properties), new Channel("device", executor, properties),
         new Channel("speedLimit", executor, properties), new Channel("controller", executor, properties)
     );
@@ -50,6 +51,11 @@ final class HardwareTelemetry {
     }
     else if (group.equals("controller")) {
       result.put("softwareVersion", value -> value.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
+    }
+    else if (group.equals("canQuality")) {
+      for (String key : List.of("magFrontHz", "magRearHz", "motorLeftHz", "motorRightHz")) {
+        result.put(key, integer(0, 65535));
+      }
     }
     else if (group.equals("motor")) {
       for (String side : List.of("left", "right")) {

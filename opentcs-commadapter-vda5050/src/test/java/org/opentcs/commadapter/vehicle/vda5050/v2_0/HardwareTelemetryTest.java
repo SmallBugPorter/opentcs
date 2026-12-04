@@ -117,6 +117,30 @@ class HardwareTelemetryTest {
   }
 
   @Test
+  void exportsFourCanRatesAndInvalidatesBadOrMissingQuality() {
+    Map<String, String> refs = new HashMap<>(Map.of(
+        "schemaVersion", "1", "valid", "true", "sampleAgeMs", "160",
+        "magFrontHz", "37", "magRearHz", "41", "motorLeftHz", "0", "motorRightHz", "53"
+    ));
+    Map<String, String> properties = new HashMap<>();
+    HardwareTelemetry telemetry = new HardwareTelemetry(mock(), properties::put);
+    telemetry.update(state("canQuality", refs));
+    assertThat(properties).containsEntry("canQuality:valid", "true")
+        .containsEntry("canQuality:magFrontHz", "37").containsEntry("canQuality:magRearHz", "41")
+        .containsEntry("canQuality:motorLeftHz", "0").containsEntry("canQuality:motorRightHz", "53");
+    telemetry.update(state());
+    assertThat(properties).containsEntry("canQuality:valid", "false").containsEntry("motor:valid", "true");
+    refs.put("magFrontHz", "65535");
+    assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNotNull();
+    for (String bad : List.of("-1", "65536", "1.5", "NaN")) {
+      refs.put("magFrontHz", bad);
+      assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNull();
+    }
+    refs.remove("magFrontHz");
+    assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNull();
+  }
+
+  @Test
   void reportsControllerReleaseIndependentlyOfIoAndInvalidatesOnLegacyState() {
     String version = "v" + "1".repeat(63);
     Map<String, String> refs = new HashMap<>(Map.of(
