@@ -22,6 +22,11 @@ import org.opentcs.commadapter.vehicle.vda5050.v2_0.message.state.InfoReference;
 import org.opentcs.commadapter.vehicle.vda5050.v2_0.message.state.State;
 
 class HardwareTelemetryTest {
+  static Map<String, String> values(String group, State state) {
+    var sample = HardwareTelemetry.read(group, state);
+    return sample == null ? null : sample.values();
+  }
+
   static State state() {
     return state("motor", refs("motor"));
   }
@@ -68,11 +73,11 @@ class HardwareTelemetryTest {
 
   @Test
   void preservesSignedCountsTimestampRangeAndRawMagneticOffsets() {
-    assertThat(HardwareTelemetry.values("motor", state()))
+    assertThat(values("motor", state()))
         .containsEntry("motor:left.hallCount", "-2147483648")
         .containsEntry("motor:left.rxTimestampMs", "4294967295")
         .containsEntry("motor:left.speedCountsPerSecond", "-123");
-    assertThat(HardwareTelemetry.values("magnetic", state("magnetic", refs("magnetic"))))
+    assertThat(values("magnetic", state("magnetic", refs("magnetic"))))
         .containsEntry("magnetic:front.x0Mm", "-3276.8");
   }
 
@@ -80,40 +85,40 @@ class HardwareTelemetryTest {
   void acceptsComputedCountRatesBeyondTheRemovedInt16WireField() {
     Map<String, String> refs = refs("motor");
     refs.put("left.speedCountsPerSecond", "-78917");
-    assertThat(HardwareTelemetry.values("motor", state("motor", refs)))
+    assertThat(values("motor", state("motor", refs)))
         .containsEntry("motor:left.speedCountsPerSecond", "-78917");
     refs.put("left.speedCountsPerSecond", "2147483647001");
-    assertThat(HardwareTelemetry.values("motor", state("motor", refs))).isNull();
+    assertThat(values("motor", state("motor", refs))).isNull();
   }
 
   @Test
   void rejectsMissingMalformedAndDuplicateFieldsWithoutRejectingOtherGroups() {
     for (String group : List.of("motor", "magnetic", "device")) {
-      assertThat(HardwareTelemetry.values(group, BatteryTelemetryTest.state())).isNull();
+      assertThat(values(group, BatteryTelemetryTest.state())).isNull();
       for (Map.Entry<String, String> change : Map.of(
           "schemaVersion", "2", "valid", "false", "sampleAgeMs", "1001"
       ).entrySet()) {
         Map<String, String> refs = refs(group);
         refs.put(change.getKey(), change.getValue());
-        assertThat(HardwareTelemetry.values(group, state(group, refs))).isNull();
+        assertThat(values(group, state(group, refs))).isNull();
       }
       State duplicate = state(group, refs(group));
       duplicate.setInformation(
           List.of(duplicate.getInformation().getFirst(), duplicate.getInformation().getFirst())
       );
-      assertThat(HardwareTelemetry.values(group, duplicate)).isNull();
+      assertThat(values(group, duplicate)).isNull();
     }
     for (String invalid : List.of("NaN", "65536", "-1", "1.2", "1e10000000")) {
       Map<String, String> refs = refs("magnetic");
       refs.put("front.io", invalid);
-      assertThat(HardwareTelemetry.values("magnetic", state("magnetic", refs))).isNull();
+      assertThat(values("magnetic", state("magnetic", refs))).isNull();
     }
     Map<String, String> motor = refs("motor");
     motor.remove("left.valid");
-    assertThat(HardwareTelemetry.values("motor", state("motor", motor))).isNull();
+    assertThat(values("motor", state("motor", motor))).isNull();
     Map<String, String> versions = refs("device");
     versions.put("bms.serialNumber", "x".repeat(33));
-    assertThat(HardwareTelemetry.values("device", state("device", versions))).isNull();
+    assertThat(values("device", state("device", versions))).isNull();
   }
 
   @Test
@@ -131,13 +136,42 @@ class HardwareTelemetryTest {
     telemetry.update(state());
     assertThat(properties).containsEntry("canQuality:valid", "false").containsEntry("motor:valid", "true");
     refs.put("magFrontHz", "65535");
-    assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNotNull();
+    assertThat(values("canQuality", state("canQuality", refs))).isNotNull();
     for (String bad : List.of("-1", "65536", "1.5", "NaN")) {
       refs.put("magFrontHz", bad);
-      assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNull();
+      assertThat(values("canQuality", state("canQuality", refs))).isNull();
     }
     refs.remove("magFrontHz");
-    assertThat(HardwareTelemetry.values("canQuality", state("canQuality", refs))).isNull();
+    assertThat(values("canQuality", state("canQuality", refs))).isNull();
+  }
+
+  @Test
+  void wifiUsesSampleAgeAndClearsOnLossOrExpiry() {
+    Map<String, String> refs = new HashMap<>(Map.of(
+        "schemaVersion", "1", "valid", "true", "sampleAgeMs", "1500", "rssiDbm", "-44"
+    ));
+    Map<String, String> props = new HashMap<>();
+    ScheduledExecutorService executor = mock();
+    List<Runnable> expiry = new ArrayList<>();
+    doAnswer(call -> {
+      expiry.add(call.getArgument(0, Runnable.class));
+      return null;
+    }).when(executor).schedule(any(Runnable.class), eq(3500L), eq(TimeUnit.MILLISECONDS));
+    HardwareTelemetry telemetry = new HardwareTelemetry(executor, props::put);
+    telemetry.update(state("wifi", refs));
+    assertThat(props).containsEntry("wifi:valid", "true").containsEntry("wifi:rssiDbm", "-44");
+    expiry.getFirst().run();
+    assertThat(props).containsEntry("wifi:valid", "false").containsEntry("wifi:rssiDbm", null);
+    telemetry.update(state("wifi", refs));
+    telemetry.update(state());
+    assertThat(props).containsEntry("wifi:valid", "false").containsEntry("wifi:rssiDbm", null);
+    for (String bad : List.of("0", "70", "-128", "-40 dBm")) {
+      refs.put("rssiDbm", bad);
+      assertThat(values("wifi", state("wifi", refs))).isNull();
+    }
+    refs.put("rssiDbm", "-44");
+    refs.put("sampleAgeMs", "2001");
+    assertThat(values("wifi", state("wifi", refs))).isNull();
   }
 
   @Test
@@ -155,7 +189,7 @@ class HardwareTelemetryTest {
     assertThat(properties).containsEntry("controller:valid", "false")
         .containsEntry("device:io.softwareVersion", "1.2.3");
     refs.put("softwareVersion", version + "2");
-    assertThat(HardwareTelemetry.values("controller", state("controller", refs))).isNull();
+    assertThat(values("controller", state("controller", refs))).isNull();
   }
 
   @Test
@@ -208,12 +242,12 @@ class HardwareTelemetryTest {
     assertThat(properties).containsEntry("speedLimit:valid", "false");
     for (String invalid : List.of("1.1", "NaN", "-0.1", "0", "Infinity")) {
       refs.put("requestedMps", invalid);
-      assertThat(HardwareTelemetry.values("speedLimit", state("speedLimit", refs))).isNull();
+      assertThat(values("speedLimit", state("speedLimit", refs))).isNull();
     }
     refs.put("requestedMps", "0.4");
     refs.put("status", "applied");
-    assertThat(HardwareTelemetry.values("speedLimit", state("speedLimit", refs))).isNull();
+    assertThat(values("speedLimit", state("speedLimit", refs))).isNull();
     refs.put("status", "unknown");
-    assertThat(HardwareTelemetry.values("speedLimit", state("speedLimit", refs))).isNull();
+    assertThat(values("speedLimit", state("speedLimit", refs))).isNull();
   }
 }

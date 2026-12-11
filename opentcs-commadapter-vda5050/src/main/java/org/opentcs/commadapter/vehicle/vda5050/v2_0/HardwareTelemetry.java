@@ -23,7 +23,7 @@ final class HardwareTelemetry {
 
   HardwareTelemetry(ScheduledExecutorService executor, BiConsumer<String, String> properties) {
     channels = List.of(
-        new Channel("motor", executor, properties),
+        new Channel("motor", executor, properties), new Channel("wifi", executor, properties),
         new Channel("canQuality", executor, properties),
         new Channel("magnetic", executor, properties), new Channel("device", executor, properties),
         new Channel("speedLimit", executor, properties), new Channel("controller", executor, properties)
@@ -51,6 +51,9 @@ final class HardwareTelemetry {
     }
     else if (group.equals("controller")) {
       result.put("softwareVersion", value -> value.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
+    }
+    else if (group.equals("wifi")) {
+      result.put("rssiDbm", integer(-127, -1));
     }
     else if (group.equals("canQuality")) {
       for (String key : List.of("magFrontHz", "magRearHz", "motorLeftHz", "motorRightHz")) {
@@ -102,7 +105,7 @@ final class HardwareTelemetry {
   }
 
   /** Null means invalid. Missing device fields explicitly clear previous identity values. */
-  static Map<String, String> values(String group, State state) {
+  static Sample read(String group, State state) {
     List<InfoEntry> entries = state.getInformation() == null ? List.of()
         : state.getInformation().stream().filter(e -> (group + "Telemetry").equals(e.getInfoType()))
             .toList();
@@ -120,7 +123,7 @@ final class HardwareTelemetry {
     }
     try {
       long age = Long.parseLong(refs.get("sampleAgeMs"));
-      if (age < 0 || age > 1000) {
+      if (age < 0 || age > (group.equals("wifi") ? 2000 : 1000)) {
         return null;
       }
       Map<String, String> result = new LinkedHashMap<>();
@@ -149,12 +152,14 @@ final class HardwareTelemetry {
                   && new BigDecimal(refs.get("appliedMps")).compareTo(new BigDecimal(refs.get("requestedMps"))) != 0))) {
         return null;
       }
-      return result;
+      return new Sample(result, age);
     }
     catch (IllegalArgumentException | NullPointerException exc) {
       return null;
     }
   }
+
+  record Sample(Map<String, String> values, long ageMs) {}
 
   private static final class Channel {
     private final String group;
@@ -171,32 +176,48 @@ final class HardwareTelemetry {
       this.properties = properties;
     }
 
-    private void invalidate() {
+    private void cancelExpiry() {
       generation++;
       if (expiry != null) {
         expiry.cancel(false);
         expiry = null;
       }
+    }
+
+    private void invalidate() {
+      cancelExpiry();
       properties.accept(group + ":schemaVersion", "1");
       properties.accept(group + ":maxAgeMs", "5000");
       properties.accept(group + ":valid", "false");
+      if (group.equals("wifi")) {
+        properties.accept("wifi:rssiDbm", null);
+      }
     }
 
     private void update(State state) {
-      Map<String, String> values = HardwareTelemetry.values(group, state);
-      invalidate();
-      if (values == null) {
+      Sample sample = read(group, state);
+      if (sample == null) {
+        invalidate();
         return;
       }
-      values.forEach(properties);
-      properties.accept(group + ":updatedAt", Instant.now().toString());
+      cancelExpiry();
+      properties.accept(group + ":schemaVersion", "1");
+      properties.accept(group + ":maxAgeMs", "5000");
+      if (!group.equals("wifi")) {
+        // Keep multi-property updates invalid until all fields have been installed.
+        properties.accept(group + ":valid", "false");
+      }
+      sample.values().forEach(properties);
+      // Wi-Fi is polled independently and the same sample may span several states.
+      long ageMs = group.equals("wifi") ? sample.ageMs() : 0;
+      properties.accept(group + ":updatedAt", Instant.now().minusMillis(ageMs).toString());
       properties.accept(group + ":valid", "true");
       long current = generation;
       expiry = executor.schedule(() -> {
         if (current == generation) {
           invalidate();
         }
-      }, 5000, TimeUnit.MILLISECONDS);
+      }, 5000 - ageMs, TimeUnit.MILLISECONDS);
     }
   }
 }
